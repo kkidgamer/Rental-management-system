@@ -1,6 +1,17 @@
 import { z } from 'zod';
 import { db } from '../../database/knex.js';
 
+// Coerce booleans from query strings robustly: "true"/"false" (and 1/0) map correctly.
+const coerceBoolean = z.preprocess(
+  (v) => {
+    if (v === 'true' || v === '1' || v === true) return true;
+    if (v === 'false' || v === '0' || v === false) return false;
+    if (v === undefined) return undefined;
+    return Boolean(v);
+  },
+  z.boolean()
+);
+
 const searchQuery = z.object({
   county: z.string().optional(),
   town: z.string().optional(),
@@ -10,9 +21,9 @@ const searchQuery = z.object({
   propertyType: z.enum(['single_room', 'bedsitter', 'studio', 'one_bedroom', 'two_bedroom', 'three_bedroom', 'four_plus_bedroom', 'shared', 'standalone_house']).optional(),
   bedrooms: z.coerce.number().int().min(0).max(10).optional(),
   bathrooms: z.coerce.number().int().min(0).max(10).optional(),
-  furnished: z.coerce.boolean().optional(),
+  furnished: coerceBoolean.optional(),
   amenities: z.array(z.string()).optional(),
-  availableOnly: z.coerce.boolean().default(true),
+  availableOnly: coerceBoolean.default(true),
   sort: z.enum(['recent', 'rent_asc', 'rent_desc', 'availability_confirmed']).default('recent'),
   page: z.coerce.number().int().positive().default(1),
   limit: z.coerce.number().int().positive().max(50).default(20),
@@ -39,9 +50,9 @@ export async function searchProperties(req, res) {
     .select(
       'p.id', 'p.title', 'p.description', 'p.status', 'p.property_type',
       'l.county', 'l.town', 'l.estate',
-      db.raw('min(u.rent) as min_rent'),
-      db.raw('max(u.rent) as max_rent'),
-      db.raw('bool_or(u.availability = \'available\') as has_available_unit')
+      db.raw('coalesce(min(u.rent)) as min_rent'),
+      db.raw('coalesce(max(u.rent)) as max_rent'),
+      db.raw('coalesce(bool_or(u.availability = \'available\'), false) as has_available_unit')
     )
     .groupBy('p.id', 'p.title', 'p.description', 'p.status', 'p.property_type', 'l.county', 'l.town', 'l.estate')
     .where('p.status', 'published');
@@ -60,12 +71,27 @@ export async function searchProperties(req, res) {
   else if (sort === 'availability_confirmed') q = q.orderBy('p.availability_confirmed_at', 'desc').nullsLast();
   else q = q.orderBy('p.created_at', 'desc');
   q = q.limit(limit).offset(offset);
-  const [{ count }] = await db('properties as p')
+  // Count query mirrors the same filters so pagination totals agree with results.
+  const countQuery2 = db('properties as p')
     .join('locations as l', 'p.location_id', 'l.id')
-    .count('* as count')
-    .where('p.status', 'published');
+    .leftJoin('units as u', 'u.property_id', 'p.id')
+    .select(db.raw('count(distinct p.id) as count'))
+    .groupBy('p.id', 'l.county', 'l.town', 'l.estate', 'p.property_type');
+  if (county) countQuery2.andWhere('l.county', 'ILIKE', `%${county}%`);
+  if (town) countQuery2.andWhere('l.town', 'ILIKE', `%${town}%`);
+  if (estate) countQuery2.andWhere('l.estate', 'ILIKE', `%${estate}%`);
+  if (propertyType) countQuery2.andWhere('p.property_type', propertyType);
+  if (minRent) countQuery2.havingRaw('min(u.rent) >= ?', [minRent]);
+  if (maxRent) countQuery2.havingRaw('max(u.rent) <= ?', [maxRent]);
+  if (bedrooms !== undefined) countQuery2.havingRaw('bool_or(u.bedrooms = ?)', [bedrooms]);
+  if (bathrooms !== undefined) countQuery2.havingRaw('bool_or(u.bathrooms = ?)', [bathrooms]);
+  if (furnished !== undefined) countQuery2.havingRaw('bool_or(u.furnished = ?)', [furnished]);
+  if (availableOnly) countQuery2.havingRaw('bool_or(u.availability = \'available\')');
+  // Only published properties appear in public search results
+  countQuery2.andWhere('p.status', 'published');
+  const countRows = await countQuery2;
+  const total = countRows.reduce((sum, row) => sum + Number(row.count), 0);
   const rows = await q;
-  const total = parseInt(count, 10);
   return res.json({
     success: true,
     data: rows,
@@ -75,11 +101,14 @@ export async function searchProperties(req, res) {
 
 export async function getProperty(req, res) {
   const { id } = req.params;
-  const prop = await db('properties as p')
+  const isAdmin = req.user?.roles?.includes('admin');
+  // Public sees only published; admins see any status
+  let q = db('properties as p')
     .join('locations as l', 'p.location_id', 'l.id')
     .select('p.*', 'l.county', 'l.town', 'l.estate')
-    .where('p.id', id)
-    .first();
+    .where('p.id', id);
+  if (!isAdmin) q = q.where('p.status', 'published');
+  const prop = await q.first();
   if (!prop) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Property not found' } });
   const units = await db('units').where('property_id', id);
   const images = await db('property_images').where('property_id', id).orderBy('sort_order', 'asc');
@@ -105,11 +134,35 @@ export async function createProperty(req, res) {
   return res.status(201).json({ success: true, data: prop });
 }
 
+const updatePropertyBody = z.object({
+  title: z.string().min(5).max(150).optional(),
+  description: z.string().min(20).max(5000).optional(),
+  locationId: z.string().uuid().optional(),
+  propertyType: z.enum(['apartment_block', 'standalone_house', 'gated_community', 'commercial']).optional(),
+  amenities: z.array(z.string().uuid()).optional(),
+}).strict(); // reject unknown fields
+
 export async function updateProperty(req, res) {
   const { id } = req.params;
+  const parsed = updatePropertyBody.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.flatten().fieldErrors } });
+  }
   const prop = await db('properties').where('id', id).where('advertiser_id', req.user.id).first();
   if (!prop) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Property not found' } });
-  await db('properties').where('id', id).update(req.body, { updated_at: new Date() });
+  const { title, description, locationId, propertyType, amenities } = parsed.data;
+  const updates = { updated_at: new Date() };
+  if (title !== undefined) updates.title = title;
+  if (description !== undefined) updates.description = description;
+  if (locationId !== undefined) updates.location_id = locationId;
+  if (propertyType !== undefined) updates.property_type = propertyType;
+  await db('properties').where('id', id).update(updates);
+  if (amenities !== undefined) {
+    await db('property_amenities').where('property_id', id).del();
+    if (amenities.length) {
+      await db('property_amenities').insert(amenities.map((a) => ({ property_id: id, amenity_id: a })));
+    }
+  }
   return res.json({ success: true, data: { id } });
 }
 

@@ -51,7 +51,8 @@ export async function requestPhoneOtp(req, res) {
   const otp = Math.floor(100000 + Math.random() * 900000).toString();
   otpStore.set(phone, { otp, expiresAt: Date.now() + 5 * 60 * 1000, attempts: 0 });
   console.log(`[OTP] ${phone}: ${otp}`);
-  return res.json({ success: true, data: { message: 'OTP sent', devOtp: otp } });
+  // Never return the OTP in the response; in production this is delivered via SMS.
+  return res.json({ success: true, data: { message: 'OTP sent' } });
 }
 
 export async function verifyOtp(req, res) {

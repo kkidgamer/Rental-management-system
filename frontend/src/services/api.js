@@ -46,4 +46,30 @@ export const api = {
     return request(`/housing-requests?${qs}`);
   },
   getAmenities: () => request('/amenities'),
+  savedProperties: (params) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/saved-properties?${qs}`);
+  },
+  saveProperty: (propertyId) => request(`/saved-properties/${propertyId}`, { method: 'POST' }),
+  removeSavedProperty: (propertyId) => request(`/saved-properties/${propertyId}`, { method: 'DELETE' }),
+  requestOtp: (phone) => request('/verification/phone-otp', { method: 'POST', body: JSON.stringify({ phone }) }),
+  verifyOtp: (phone, otp) => request('/verification/verify-otp', { method: 'POST', body: JSON.stringify({ phone, otp }) }),
+  submitIdentity: (body) => request('/verification/identity', { method: 'POST', body: JSON.stringify(body) }),
+  submitAuthorization: (body) => request('/verification/authorization', { method: 'POST', body: JSON.stringify(body) }),
+  uploadPropertyImages: (propertyId, files) => {
+    const form = new FormData();
+    files.forEach((f) => form.append('images', f));
+    return fetch(`${API_URL}/images/${propertyId}/images`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${getToken()}` },
+      body: form,
+      credentials: 'include',
+    }).then((res) => res.json());
+  },
 };
+
+// Access tokens are kept in memory (not localStorage) per security requirements.
+// AuthProvider calls setAccessToken on login/logout/refresh.
+let accessToken = null;
+export function setAccessToken(token) { accessToken = token; }
+function getToken() { return accessToken; }

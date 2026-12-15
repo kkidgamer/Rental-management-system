@@ -14,6 +14,8 @@ import inquiryRoutes from './modules/inquiries/routes.js';
 import housingRequestRoutes from './modules/housing-requests/routes.js';
 import verificationRoutes from './modules/verification/routes.js';
 import adminRoutes from './modules/admin/routes.js';
+import savedPropertyRoutes from './modules/saved-properties/routes.js';
+import imageRoutes from './modules/images/routes.js';
 
 const app = express();
 app.use(helmet());
@@ -33,6 +35,9 @@ app.use('/api/inquiries', inquiryRoutes);
 app.use('/api/housing-requests', housingRequestRoutes);
 app.use('/api/verification', verificationRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/saved-properties', savedPropertyRoutes);
+app.use('/api/images', imageRoutes);
+app.use('/uploads', express.static(process.env.UPLOAD_DIR || './uploads'));
 
 app.get('/health', (req, res) => res.json({ status: 'healthy', version: '1.0.0' }));
 
@@ -53,3 +58,4 @@ app.listen(PORT, async () => {
 });
 
 export default app;
+export { app };

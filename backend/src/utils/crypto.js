@@ -15,20 +15,32 @@ export async function verifyPassword(hash, password) {
   return argon2.verify(hash, password);
 }
 
-function loadKey(envVar, fallbackGenerate) {
-  const val = process.env[envVar];
-  if (val) return val;
-  const { generateKeyPairSync } = crypto;
-  const { publicKey, privateKey } = generateKeyPairSync('rsa', {
-    modulusLength: 2048,
-  });
-  return { publicKey: publicKey.export({ type: 'spki', format: 'pem' }), privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }) };
+function loadKeys() {
+  const privateKey = process.env.JWT_PRIVATE_KEY;
+  const publicKey = process.env.JWT_PUBLIC_KEY;
+  if (!privateKey || !publicKey) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('JWT_PRIVATE_KEY and JWT_PUBLIC_KEY must be set in production. Authentication cannot start without persistent keys.');
+    }
+    // Development: generate ephemeral keys and warn loudly (auth will break on restart without them)
+    const { generateKeyPairSync } = crypto;
+    const { publicKey: pub, privateKey: priv } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    console.warn(
+      '[SECURITY] JWT keys not provided; generating ephemeral keys for development. ' +
+      'Tokens will be invalidated on server restart. Set JWT_PRIVATE_KEY and JWT_PUBLIC_KEY in production.'
+    );
+    return {
+      privateKey: priv.export({ type: 'pkcs8', format: 'pem' }),
+      publicKey: pub.export({ type: 'spki', format: 'pem' }),
+    };
+  }
+  return { privateKey, publicKey };
 }
 
-const keys = loadKey('JWT_PRIVATE_KEY');
+const keys = loadKeys();
 
-export const JWT_PRIVATE_KEY = typeof keys === 'string' ? keys : keys.privateKey;
-export const JWT_PUBLIC_KEY = typeof keys === 'string' ? (process.env.JWT_PUBLIC_KEY || '') : keys.publicKey;
+export const JWT_PRIVATE_KEY = keys.privateKey;
+export const JWT_PUBLIC_KEY = keys.publicKey;
 
 export function signAccessToken(payload) {
   return jwt.sign(payload, JWT_PRIVATE_KEY, { algorithm: 'RS256', expiresIn: process.env.ACCESS_TOKEN_TTL || '15m' });

@@ -161,3 +161,46 @@ describe('Authorization (RBAC)', () => {
     expect(res.status).toBe(401);
   });
 });
+
+describe('Refresh token', () => {
+  beforeAll(async () => { await resetDb(); });
+  afterAll(async () => { await resetDb(); });
+  beforeEach(async () => { await resetDb(); });
+
+  async function registerAndLogin(phone) {
+    await request(server()).post('/api/auth/register').send({ name: 'Refresh User', phone, password: 'password123', accountType: 'seeker' });
+    const login = await request(server()).post('/api/auth/login').send({ phone, password: 'password123' });
+    return login; // sets refresh cookie on the response
+  }
+
+  it('issues a new access token via refresh and rotates the refresh cookie', async () => {
+    const login = await registerAndLogin('+254700910001');
+    expect(login.status).toBe(200);
+    // Use the refresh cookie from login to call /auth/refresh
+    const refresh = await request(server()).post('/api/auth/refresh').set('Cookie', login.headers['set-cookie'][0].split(';')[0]);
+    expect(refresh.status).toBe(200);
+    expect(refresh.body.data.accessToken).toBeTruthy();
+    // Should also set a new refresh cookie
+    expect(refresh.headers['set-cookie']).toBeDefined();
+  });
+
+  it('rejects refresh with an invalid/unknown token', async () => {
+    const res = await request(server()).post('/api/auth/refresh').set('Cookie', 'refresh_token=not.a.real.token');
+    expect(res.status).toBe(401);
+  });
+
+  it('rejects refresh when no cookie is present', async () => {
+    const res = await request(server()).post('/api/auth/refresh');
+    expect(res.status).toBe(401);
+  });
+
+  it('revokes the old refresh token after a successful rotation (single use)', async () => {
+    const login = await registerAndLogin('+254700920001');
+    const cookie = login.headers['set-cookie'][0].split(';')[0];
+    const first = await request(server()).post('/api/auth/refresh').set('Cookie', cookie);
+    expect(first.status).toBe(200);
+    // Reuse the original refresh cookie -> should be revoked -> 401
+    const reuse = await request(server()).post('/api/auth/refresh').set('Cookie', cookie);
+    expect(reuse.status).toBe(401);
+  });
+});

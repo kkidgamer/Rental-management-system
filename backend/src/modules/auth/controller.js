@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { db } from '../../database/knex.js';
-import { hashPassword, verifyPassword, signAccessToken, signRefreshToken, hashToken, normalizeKenyanPhone } from '../../utils/crypto.js';
+import { hashPassword, verifyPassword, signAccessToken, signRefreshToken, hashToken, normalizeKenyanPhone, JWT_PUBLIC_KEY } from '../../utils/crypto.js';
 import z from 'zod';
 
 const registerBody = z.object({
@@ -110,13 +110,20 @@ export async function refresh(req, res) {
     return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'No refresh token' } });
   }
   try {
-    const decoded = jwt.verify(token, process.env.JWT_PUBLIC_KEY || '', { algorithms: ['RS256'] });
+    // Use the same RSA keys that signed the token (imported from the crypto util),
+    // not the raw env var (which is empty in dev when keys are generated ephemerally).
+    const decoded = jwt.verify(token, JWT_PUBLIC_KEY, { algorithms: ['RS256'] });
     const session = await db('sessions').where('user_id', decoded.sub).where('refresh_token_hash', hashToken(token)).whereNull('revoked_at').first();
     if (!session || new Date(session.expires_at) < new Date()) {
       return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Refresh token invalid or expired' } });
     }
+    const user = await db('users').where('id', decoded.sub).where('status', 'active').first();
+    if (!user) {
+      // Revoke the session so a stale/closed account can't refresh indefinitely.
+      await db('sessions').where('id', session.id).update({ revoked_at: new Date() });
+      return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'User not found or inactive' } });
+    }
     await db('sessions').where('id', session.id).update({ revoked_at: new Date() });
-    const user = await db('users').where('id', decoded.sub).first();
     const roles = user.roles ? JSON.parse(user.roles) : [];
     const accessToken = signAccessToken({ sub: user.id, roles, sessionId: 'sess_' + crypto.randomUUID() });
     const newRefresh = signRefreshToken({ sub: user.id, sessionId: 'sess_' + crypto.randomUUID() });

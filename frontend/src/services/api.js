@@ -118,4 +118,5 @@ export const api = {
       credentials: 'include',
     }).then((res) => res.json());
   },
+  deleteImage: (imageId) => request(`/images/${imageId}`, { method: 'DELETE' }),
 };

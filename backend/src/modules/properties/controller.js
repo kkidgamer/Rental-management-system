@@ -72,8 +72,19 @@ export async function searchProperties(req, res) {
   if (town) q = q.andWhere('l.town', 'ILIKE', `%${town}%`);
   if (estate) q = q.andWhere('l.estate', 'ILIKE', `%${estate}%`);
   if (propertyType) q = q.andWhere('p.property_type', propertyType);
-  if (minRent) q = q.havingRaw('min(u.rent) >= ?', [minRent]);
-  if (maxRent) q = q.havingRaw('max(u.rent) <= ?', [maxRent]);
+  // Rent filtering for multi-unit properties: a property matches if it has at
+  // least one unit within the tenant's budget [minRent, maxRent].
+  //   maxRent only        -> some unit is affordable (min rent <= maxRent)
+  //   minRent only        -> some unit is premium (max rent >= minRent)
+  //   both                -> some unit falls within the range
+  if (minRent || maxRent) {
+    const clauses = [];
+    if (minRent && maxRent) clauses.push('u2.rent BETWEEN ? AND ?');
+    else if (minRent) clauses.push('u2.rent >= ?');
+    else clauses.push('u2.rent <= ?');
+    const params = minRent && maxRent ? [minRent, maxRent] : minRent ? [minRent] : [maxRent];
+    q = q.andWhereRaw(`EXISTS (SELECT 1 FROM units u2 WHERE u2.property_id = p.id AND ${clauses[0]})`, params);
+  }
   if (bedrooms !== undefined) q = q.havingRaw('bool_or(u.bedrooms = ?)', [bedrooms]);
   if (bathrooms !== undefined) q = q.havingRaw('bool_or(u.bathrooms = ?)', [bathrooms]);
   if (furnished !== undefined) q = q.havingRaw('bool_or(u.furnished = ?)', [furnished]);
@@ -98,8 +109,15 @@ export async function searchProperties(req, res) {
   if (town) countQuery2.andWhere('l.town', 'ILIKE', `%${town}%`);
   if (estate) countQuery2.andWhere('l.estate', 'ILIKE', `%${estate}%`);
   if (propertyType) countQuery2.andWhere('p.property_type', propertyType);
-  if (minRent) countQuery2.havingRaw('min(u.rent) >= ?', [minRent]);
-  if (maxRent) countQuery2.havingRaw('max(u.rent) <= ?', [maxRent]);
+  // Rent filtering: same EXISTS logic as the page query so totals agree.
+  if (minRent || maxRent) {
+    const clauses = [];
+    if (minRent && maxRent) clauses.push('u2.rent BETWEEN ? AND ?');
+    else if (minRent) clauses.push('u2.rent >= ?');
+    else clauses.push('u2.rent <= ?');
+    const params = minRent && maxRent ? [minRent, maxRent] : minRent ? [minRent] : [maxRent];
+    countQuery2.andWhereRaw(`EXISTS (SELECT 1 FROM units u2 WHERE u2.property_id = p.id AND ${clauses[0]})`, params);
+  }
   if (bedrooms !== undefined) countQuery2.havingRaw('bool_or(u.bedrooms = ?)', [bedrooms]);
   if (bathrooms !== undefined) countQuery2.havingRaw('bool_or(u.bathrooms = ?)', [bathrooms]);
   if (furnished !== undefined) countQuery2.havingRaw('bool_or(u.furnished = ?)', [furnished]);
@@ -238,7 +256,11 @@ export async function updateAvailability(req, res) {
   if (!parsed.success) {
     return res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.flatten().fieldErrors } });
   }
-  const unit = await db('units').where('id', id).join('properties', 'units.property_id', 'properties.id').where('properties.advertiser_id', req.user.id).first();
+  const unit = await db('units')
+    .where('units.id', id)
+    .join('properties', 'units.property_id', 'properties.id')
+    .where('properties.advertiser_id', req.user.id)
+    .first();
   if (!unit) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Unit not found' } });
   const updates = { availability: parsed.data.status, updated_at: new Date() };
   if (parsed.data.status === 'available') updates.availability_confirmed_at = new Date();

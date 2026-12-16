@@ -29,11 +29,14 @@ const upload = multer({
 
 const router = express.Router();
 
-// Upload images for a property (owner or admin).
+// Upload images for a property (owner, or admin for any property).
 router.post('/:propertyId/images', authenticate, authorize('lister', 'admin'), upload.array('images', 10), async (req, res) => {
   try {
     const { propertyId } = req.params;
-    const prop = await db('properties').where('id', propertyId).where('advertiser_id', req.user.id).first();
+    const isAdmin = req.user.roles?.includes('admin');
+    const prop = isAdmin
+      ? await db('properties').where('id', propertyId).first()
+      : await db('properties').where('id', propertyId).where('advertiser_id', req.user.id).first();
     if (!prop) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Property not found' } });
 
     const files = req.files || [];
@@ -58,13 +61,16 @@ router.post('/:propertyId/images', authenticate, authorize('lister', 'admin'), u
   }
 });
 
-// Delete an image (owner or admin).
-router.delete('/images/:imageId', authenticate, authorize('lister', 'admin'), async (req, res) => {
+// Delete an image (owner, or admin for any property).
+router.delete('/:imageId', authenticate, authorize('lister', 'admin'), async (req, res) => {
   try {
     const { imageId } = req.params;
+    const isAdmin = req.user.roles?.includes('admin');
     const img = await db('property_images').where('id', imageId).first();
     if (!img) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Image not found' } });
-    const prop = await db('properties').where('id', img.property_id).where('advertiser_id', req.user.id).first();
+    const prop = isAdmin
+      ? await db('properties').where('id', img.property_id).first()
+      : await db('properties').where('id', img.property_id).where('advertiser_id', req.user.id).first();
     if (!prop) return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Not your image' } });
     await db('property_images').where('id', imageId).del();
     return res.json({ success: true, data: { imageId } });

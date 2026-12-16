@@ -184,8 +184,130 @@ describe('Properties - Security & Correctness', () => {
     expect(parking.body.pagination.total).toBe(2);
   });
 
+  it('rent filter matches multi-unit properties by any unit in range', async () => {
+    // Property with units at 15000 and 60000.
+    const locId = await seedLocation('Thika', 'Thika', 'MultiRent');
+    await request(server()).post('/api/auth/register').send({ name: 'Multi Lister', phone: '+254701700001', password: 'password123', accountType: 'lister', advertiserCategory: 'landlord' });
+    const login = await request(server()).post('/api/auth/login').send({ phone: '+254701700001', password: 'password123' });
+    const token = login.body.data.accessToken;
+    const prop = await request(server()).post('/api/properties').send({ title: 'Multi Unit Prop', description: 'A multi-unit property for rent range testing.', locationId: locId, propertyType: 'apartment_block' }).set('Authorization', `Bearer ${token}`);
+    await request(server()).post(`/api/properties/${prop.body.data.id}/units`).send({ unitType: 'studio', rent: 15000, deposit: 30000, bedrooms: 0, bathrooms: 1, furnished: false, waterAvailability: 'none', electricity: 'grid', security: 'none' }).set('Authorization', `Bearer ${token}`);
+    await request(server()).post(`/api/properties/${prop.body.data.id}/units`).send({ unitType: 'two_bedroom', rent: 60000, deposit: 120000, bedrooms: 2, bathrooms: 2, furnished: false, waterAvailability: 'constant', electricity: 'grid', security: 'gate_guard' }).set('Authorization', `Bearer ${token}`);
+    await db('properties').where('id', prop.body.data.id).update({ status: 'published' });
+
+    // maxRent 30000 should include it (has a 15000 unit within budget)
+    const affordable = await request(server()).get('/api/properties').query({ county: 'Thika', maxRent: 30000, availableOnly: false });
+    expect(affordable.body.pagination.total).toBe(1);
+
+    // minRent 50000 should include it (has a 60000 unit)
+    const premium = await request(server()).get('/api/properties').query({ county: 'Thika', minRent: 50000, availableOnly: false });
+    expect(premium.body.pagination.total).toBe(1);
+
+    // full range 20000-40000 should NOT include it (no unit in that range)
+    const mid = await request(server()).get('/api/properties').query({ county: 'Thika', minRent: 20000, maxRent: 40000, availableOnly: false });
+    expect(mid.body.pagination.total).toBe(0);
+  });
+
+  it('updates unit availability via canonical /api/units/:id/availability endpoint', async () => {
+    const locId = await seedLocation('Kitale', 'Kitale', 'AvailTest');
+    await request(server()).post('/api/auth/register').send({ name: 'Avail Lister', phone: '+254701800001', password: 'password123', accountType: 'lister', advertiserCategory: 'landlord' });
+    const login = await request(server()).post('/api/auth/login').send({ phone: '+254701800001', password: 'password123' });
+    const token = login.body.data.accessToken;
+    const prop = await request(server()).post('/api/properties').send({ title: 'Avail Prop', description: 'A property for availability endpoint testing.', locationId: locId, propertyType: 'apartment_block' }).set('Authorization', `Bearer ${token}`);
+    const unit = await request(server()).post(`/api/properties/${prop.body.data.id}/units`).send({ unitType: 'one_bedroom', rent: 20000, deposit: 40000, bedrooms: 1, bathrooms: 1, furnished: false, waterAvailability: 'constant', electricity: 'grid', security: 'none' }).set('Authorization', `Bearer ${token}`);
+    expect(unit.status).toBe(201);
+
+    // Use the canonical endpoint the frontend calls
+    const upd = await request(server()).patch(`/api/units/${unit.body.data.id}/availability`).send({ status: 'occupied' }).set('Authorization', `Bearer ${token}`);
+    expect(upd.status).toBe(200);
+    const updated = await db('units').where('id', unit.body.data.id).first();
+    expect(updated.availability).toBe('occupied');
+  });
+
+  it('rejects availability update by a non-owner', async () => {
+    const locId = await seedLocation('Kitale', 'Kitale', 'AvailTest2');
+    await request(server()).post('/api/auth/register').send({ name: 'Owner A', phone: '+254701810001', password: 'password123', accountType: 'lister', advertiserCategory: 'landlord' });
+    const ownerLogin = await request(server()).post('/api/auth/login').send({ phone: '+254701810001', password: 'password123' });
+    const prop = await request(server()).post('/api/properties').send({ title: 'Avail Prop 2', description: 'A property for ownership availability test.', locationId: locId, propertyType: 'apartment_block' }).set('Authorization', `Bearer ${ownerLogin.body.data.accessToken}`);
+    const unit = await request(server()).post(`/api/properties/${prop.body.data.id}/units`).send({ unitType: 'studio', rent: 10000, deposit: 20000, bedrooms: 0, bathrooms: 1, furnished: false, waterAvailability: 'none', electricity: 'grid', security: 'none' }).set('Authorization', `Bearer ${ownerLogin.body.data.accessToken}`);
+
+    // a different lister tries to change the unit
+    await request(server()).post('/api/auth/register').send({ name: 'Other B', phone: '+254701820001', password: 'password123', accountType: 'lister', advertiserCategory: 'landlord' });
+    const otherLogin = await request(server()).post('/api/auth/login').send({ phone: '+254701820001', password: 'password123' });
+    const res = await request(server()).patch(`/api/units/${unit.body.data.id}/availability`).send({ status: 'occupied' }).set('Authorization', `Bearer ${otherLogin.body.data.accessToken}`);
+    expect(res.status).toBe(404);
+  });
+
+  describe('Admin permissions - images & property details', () => {
+  beforeAll(async () => { await resetDb(); });
+  afterAll(async () => { await resetDb(); });
+  beforeEach(async () => { await resetDb(); });
+
+  async function setupWithAdmin() {
+    const locId = await seedLocation('Nakuru', 'Nakuru', 'AdminImg');
+    // admin
+    await request(server()).post('/api/auth/register').send({ name: 'Admin', phone: '+254701900001', password: 'password123', accountType: 'lister', advertiserCategory: 'landlord' });
+    // promote to admin via DB
+    await db('users').where('phone', '+254701900001').update({ roles: JSON.stringify(['lister', 'admin']) });
+    const adminLogin = await request(server()).post('/api/auth/login').send({ phone: '+254701900001', password: 'password123' });
+    // lister owner
+    await request(server()).post('/api/auth/register').send({ name: 'Owner', phone: '+254701910001', password: 'password123', accountType: 'lister', advertiserCategory: 'landlord' });
+    const ownerLogin = await request(server()).post('/api/auth/login').send({ phone: '+254701910001', password: 'password123' });
+    const prop = await request(server()).post('/api/properties').send({ title: 'Admin Prop', description: 'A property for admin image permissions.', locationId: locId, propertyType: 'apartment_block' }).set(authHeader(ownerLogin.body.data.accessToken));
+    return { adminToken: adminLogin.body.data.accessToken, ownerToken: ownerLogin.body.data.accessToken, propertyId: prop.body.data.id };
+  }
+
+  it('admin can view any property detail (including draft)', async () => {
+    const { adminToken, propertyId } = await setupWithAdmin();
+    // property is draft (created but not published)
+    const detail = await request(server()).get(`/api/properties/${propertyId}`).set(authHeader(adminToken));
+    expect(detail.status).toBe(200);
+    expect(detail.body.data.status).toBe('draft');
+  });
+
+  it('admin can upload an image to another user\'s property', async () => {
+    const { adminToken, propertyId } = await setupWithAdmin();
+    // Create a tiny valid PNG
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    const fs = await import('fs');
+    fs.writeFileSync('admin-test.png', png);
+    const up = await request(server()).post(`/api/images/${propertyId}/images`).attach('images', 'admin-test.png').set(authHeader(adminToken));
+    expect(up.status).toBe(201);
+    expect(up.body.data.length).toBe(1);
+  });
+
+  it('admin can delete an image on another user\'s property', async () => {
+    const { adminToken, ownerToken, propertyId } = await setupWithAdmin();
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    const fs = await import('fs');
+    fs.writeFileSync('admin-test2.png', png);
+    // owner uploads
+    const up = await request(server()).post(`/api/images/${propertyId}/images`).attach('images', 'admin-test2.png').set(authHeader(ownerToken));
+    expect(up.status).toBe(201);
+    const imageId = up.body.data[0].id;
+    // admin deletes
+    const del = await request(server()).delete(`/api/images/${imageId}`).set(authHeader(adminToken));
+    expect(del.status).toBe(200);
+    const remaining = await db('property_images').where('id', imageId);
+    expect(remaining.length).toBe(0);
+  });
+
+  it('non-owner lister cannot delete another lister\'s image', async () => {
+    const { ownerToken, propertyId } = await setupWithAdmin();
+    // register another lister
+    await request(server()).post('/api/auth/register').send({ name: 'Other Lister', phone: '+254701920001', password: 'password123', accountType: 'lister', advertiserCategory: 'landlord' });
+    const otherLogin = await request(server()).post('/api/auth/login').send({ phone: '+254701920001', password: 'password123' });
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    const fs = await import('fs');
+    fs.writeFileSync('other-test.png', png);
+    const up = await request(server()).post(`/api/images/${propertyId}/images`).attach('images', 'other-test.png').set(authHeader(ownerToken));
+    const imageId = up.body.data[0].id;
+    const del = await request(server()).delete(`/api/images/${imageId}`).set(authHeader(otherLogin.body.data.accessToken));
+    expect(del.status).toBe(403);
+  });
+});
+
   it('treats availableOnly=false string correctly (does not exclude no-unit properties)', async () => {
-    // Ensures the boolean coercion bug where string "false" became true is fixed.
     const locId = await seedLocation('Eldoret', 'Eldoret', 'BoolTest');
     await request(server()).post('/api/auth/register').send({ name: 'Bool Lister', phone: '+254701600001', password: 'password123', accountType: 'lister', advertiserCategory: 'landlord' });
     const login = await request(server()).post('/api/auth/login').send({ phone: '+254701600001', password: 'password123' });

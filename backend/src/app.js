@@ -23,7 +23,9 @@ app.use(cors({ origin: process.env.FRONTEND_URL, credentials: true }));
 app.use(express.json());
 app.use(cookieParser());
 
-const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20 });
+// Auth rate limiting. Generous in test/dev to avoid throttling test suites.
+const authMax = process.env.NODE_ENV === 'test' ? 10000 : 20;
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: authMax });
 app.use('/api/auth', authLimiter);
 
 app.use('/api/auth', authRoutes);

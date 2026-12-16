@@ -1,14 +1,66 @@
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api';
 
+// Access token is kept in memory (never localStorage) per security requirements.
+let accessToken = null;
+export function setAccessToken(token) { accessToken = token; }
+export function getAccessToken() { return accessToken; }
+
+// Refresh the access token using the httpOnly refresh cookie.
+let refreshingPromise = null;
+async function refreshAccessToken() {
+  // Serialize refreshes so concurrent 401s trigger a single refresh.
+  if (!refreshingPromise) {
+    refreshingPromise = (async () => {
+      try {
+        const res = await fetch(`${API_URL}/auth/refresh`, {
+          method: 'POST',
+          credentials: 'include',
+        });
+        if (!res.ok) {
+          setAccessToken(null);
+          return null;
+        }
+        const data = await res.json();
+        setAccessToken(data.data.accessToken);
+        return data.data.accessToken;
+      } catch {
+        setAccessToken(null);
+        return null;
+      } finally {
+        refreshingPromise = null;
+      }
+    })();
+  }
+  return refreshingPromise;
+}
+
 async function request(path, options = {}) {
-  const res = await fetch(`${API_URL}${path}`, {
+  const doFetch = (token) => fetch(`${API_URL}${path}`, {
     headers: {
       'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...options.headers,
     },
     credentials: 'include',
     ...options,
   });
+
+  let res = await doFetch(accessToken);
+
+  // On 401, try refreshing once (for authenticated endpoints) and retry.
+  if (res.status === 401 && accessToken && !options._retried) {
+    const newToken = await refreshAccessToken();
+    if (newToken) {
+      const retried = await doFetch(newToken);
+      if (retried.ok) return handleResponse(retried);
+      res = retried;
+    }
+  }
+
+  return handleResponse(res);
+}
+
+async function handleResponse(res) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(data.error?.message || 'Request failed');
@@ -61,15 +113,9 @@ export const api = {
     files.forEach((f) => form.append('images', f));
     return fetch(`${API_URL}/images/${propertyId}/images`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${getToken()}` },
+      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
       body: form,
       credentials: 'include',
     }).then((res) => res.json());
   },
 };
-
-// Access tokens are kept in memory (not localStorage) per security requirements.
-// AuthProvider calls setAccessToken on login/logout/refresh.
-let accessToken = null;
-export function setAccessToken(token) { accessToken = token; }
-function getToken() { return accessToken; }

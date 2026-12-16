@@ -12,6 +12,18 @@ const coerceBoolean = z.preprocess(
   z.boolean()
 );
 
+// amenities may arrive as repeated params (amenities=id1&amenities=id2) or a
+// single comma-separated string; normalize to an array of UUIDs.
+const amenitiesParam = z.preprocess(
+  (v) => {
+    if (v === undefined || v === null || v === '') return undefined;
+    if (Array.isArray(v)) return v.flat();
+    if (typeof v === 'string') return v.split(',').map((s) => s.trim()).filter(Boolean);
+    return v;
+  },
+  z.array(z.string().uuid()).optional()
+);
+
 const searchQuery = z.object({
   county: z.string().optional(),
   town: z.string().optional(),
@@ -22,7 +34,7 @@ const searchQuery = z.object({
   bedrooms: z.coerce.number().int().min(0).max(10).optional(),
   bathrooms: z.coerce.number().int().min(0).max(10).optional(),
   furnished: coerceBoolean.optional(),
-  amenities: z.array(z.string()).optional(),
+  amenities: amenitiesParam,
   availableOnly: coerceBoolean.default(true),
   sort: z.enum(['recent', 'rent_asc', 'rent_desc', 'availability_confirmed']).default('recent'),
   page: z.coerce.number().int().positive().default(1),
@@ -66,6 +78,11 @@ export async function searchProperties(req, res) {
   if (bathrooms !== undefined) q = q.havingRaw('bool_or(u.bathrooms = ?)', [bathrooms]);
   if (furnished !== undefined) q = q.havingRaw('bool_or(u.furnished = ?)', [furnished]);
   if (availableOnly) q = q.havingRaw('bool_or(u.availability = \'available\')');
+  if (amenities && amenities.length) {
+    // Property must include ALL requested amenities (EXISTS subquery per amenity).
+    const clauses = amenities.map(() => 'EXISTS (SELECT 1 FROM property_amenities pa WHERE pa.property_id = p.id AND pa.amenity_id = ?)');
+    q = q.andWhereRaw(clauses.join(' AND '), amenities);
+  }
   if (sort === 'rent_asc') q = q.orderBy('min_rent', 'asc');
   else if (sort === 'rent_desc') q = q.orderBy('min_rent', 'desc');
   else if (sort === 'availability_confirmed') q = q.orderBy('p.availability_confirmed_at', 'desc').nullsLast();
@@ -87,6 +104,10 @@ export async function searchProperties(req, res) {
   if (bathrooms !== undefined) countQuery2.havingRaw('bool_or(u.bathrooms = ?)', [bathrooms]);
   if (furnished !== undefined) countQuery2.havingRaw('bool_or(u.furnished = ?)', [furnished]);
   if (availableOnly) countQuery2.havingRaw('bool_or(u.availability = \'available\')');
+  if (amenities && amenities.length) {
+    const clauses = amenities.map(() => 'EXISTS (SELECT 1 FROM property_amenities pa WHERE pa.property_id = p.id AND pa.amenity_id = ?)');
+    countQuery2.andWhereRaw(clauses.join(' AND '), amenities);
+  }
   // Only published properties appear in public search results
   countQuery2.andWhere('p.status', 'published');
   const countRows = await countQuery2;

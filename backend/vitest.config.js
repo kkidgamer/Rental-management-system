@@ -7,8 +7,9 @@ export default defineConfig({
     setupFiles: ['./tests/setup.js'],
     testTimeout: 15000,
     hookTimeout: 15000,
-    // Run test files sequentially so they share one database cleanly
-    // (each suite resets its own data in before/after hooks).
     fileParallelism: false,
   },
 });
+
+// Ensure tests run with NODE_ENV=test for relaxed rate limiting.
+process.env.NODE_ENV = process.env.NODE_ENV || 'test';

@@ -5,18 +5,20 @@ import { api } from '../../services/api.js';
 export default function MyInquiriesPage() {
   const { isAuthenticated } = useAuth();
   const [inquiries, setInquiries] = useState([]);
+  const [pagination, setPagination] = useState({ page: 1, limit: 20, total: 0, totalPages: 0 });
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('all');
 
   useEffect(() => {
     if (isAuthenticated) load();
-  }, [isAuthenticated, statusFilter]);
+  }, [isAuthenticated, statusFilter, pagination.page]);
 
   async function load() {
     setLoading(true);
     try {
-      const { data } = await api.myInquiries({ status: statusFilter });
+      const { data, pagination: pag } = await api.myInquiries({ status: statusFilter, page: pagination.page, limit: 20 });
       setInquiries(data);
+      setPagination(pag);
     } catch (e) {
       console.error(e);
     } finally {
@@ -77,6 +79,16 @@ export default function MyInquiriesPage() {
               </p>
             </div>
           ))}
+        </div>
+      )}
+
+      {pagination.totalPages > 1 && (
+        <div style={{ display: 'flex', justifyContent: 'center', gap: 8, marginTop: 20 }}>
+          <button onClick={() => setPagination({ ...pagination, page: pagination.page - 1 })} disabled={pagination.page === 1} className="btn btn-outline">← Previous</button>
+          <span style={{ display: 'flex', alignItems: 'center', padding: '0 16px', color: '#6b7280' }}>
+            Page {pagination.page} of {pagination.totalPages} ({pagination.total} total)
+          </span>
+          <button onClick={() => setPagination({ ...pagination, page: pagination.page + 1 })} disabled={pagination.page >= pagination.totalPages} className="btn btn-outline">Next →</button>
         </div>
       )}
     </div>

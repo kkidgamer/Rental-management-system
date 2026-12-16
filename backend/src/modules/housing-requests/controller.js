@@ -29,8 +29,21 @@ export async function housingRequests(req, res) {
   const maxRent = req.query.maxRent;
   const propertyType = req.query.propertyType;
   const page = parseInt(req.query.page || '1', 10);
-  const limit = parseInt(req.query.limit || '20', 10);
+  const limit = Math.min(parseInt(req.query.limit || '20', 10), 50);
   const offset = (page - 1) * limit;
+
+  // Count query mirrors the filters so pagination totals agree with results.
+  const countQuery = db('housing_requests as hr')
+    .join('users as u', 'hr.tenant_id', 'u.id')
+    .join('locations as l', 'hr.location_id', 'l.id')
+    .select(db.raw('count(*) as count'))
+    .where('hr.status', 'active');
+  if (locationId) countQuery.andWhere('hr.location_id', locationId);
+  if (maxRent) countQuery.andWhere('hr.max_rent', '<=', parseInt(maxRent, 10));
+  if (propertyType) countQuery.andWhere('hr.property_type', propertyType);
+  const countRows = await countQuery;
+  const total = Number(countRows[0]?.count || 0);
+
   let q = db('housing_requests as hr')
     .join('users as u', 'hr.tenant_id', 'u.id')
     .join('locations as l', 'hr.location_id', 'l.id')
@@ -41,6 +54,7 @@ export async function housingRequests(req, res) {
   if (locationId) q = q.andWhere('hr.location_id', locationId);
   if (maxRent) q = q.andWhere('hr.max_rent', '<=', parseInt(maxRent, 10));
   if (propertyType) q = q.andWhere('hr.property_type', propertyType);
+
   const rows = await q.orderBy('hr.created_at', 'desc').limit(limit).offset(offset);
-  return res.json({ success: true, data: rows, pagination: { page, limit, total: rows.length, totalPages: 1 } });
+  return res.json({ success: true, data: rows, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } });
 }

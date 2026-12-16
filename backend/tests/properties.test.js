@@ -147,4 +147,59 @@ describe('Properties - Security & Correctness', () => {
     expect(broad.body.pagination.total).toBe(1);
     expect(broad.body.data.length).toBe(1);
   });
+
+  it('filters by amenities (requires all requested amenities)', async () => {
+    const locId = await seedLocation('Nakuru', 'Nakuru', 'AmenTest');
+    await request(server()).post('/api/auth/register').send({ name: 'Amen Lister', phone: '+254701500001', password: 'password123', accountType: 'lister', advertiserCategory: 'landlord' });
+    const login = await request(server()).post('/api/auth/login').send({ phone: '+254701500001', password: 'password123' });
+    const token = login.body.data.accessToken;
+
+    // Create 2 amenities
+    async function ensureAmenity(name) {
+    const existing = await db('amenities').where('name', name).first();
+    if (existing) return existing.id;
+    const [row] = await db('amenities').insert({ name }).returning('*');
+    return row.id;
+  }
+  const a1Id = await ensureAmenity('Parking');
+  const a2Id = await ensureAmenity('Security');
+
+    // Prop A with both amenities
+    const propA = await request(server()).post('/api/properties').send({ title: 'Both Amenities', description: 'A property with both amenities for filter testing.', locationId: locId, propertyType: 'apartment_block', amenities: [a1Id, a2Id] }).set('Authorization', `Bearer ${token}`);
+    await request(server()).post(`/api/properties/${propA.body.data.id}/units`).send({ unitType: 'one_bedroom', rent: 25000, deposit: 50000, bedrooms: 1, bathrooms: 1, furnished: false, waterAvailability: 'constant', electricity: 'grid', security: 'gate_guard' }).set('Authorization', `Bearer ${token}`);
+    await db('properties').where('id', propA.body.data.id).update({ status: 'published' });
+    // Filter by both amenities should return only propA
+
+    // Prop B with only Parking
+    const propB = await request(server()).post('/api/properties').send({ title: 'Only Parking', description: 'A property with only parking for filter testing.', locationId: locId, propertyType: 'apartment_block', amenities: [a1Id] }).set('Authorization', `Bearer ${token}`);
+    await request(server()).post(`/api/properties/${propB.body.data.id}/units`).send({ unitType: 'studio', rent: 12000, deposit: 24000, bedrooms: 0, bathrooms: 1, furnished: false, waterAvailability: 'none', electricity: 'grid', security: 'none' }).set('Authorization', `Bearer ${token}`);
+    await db('properties').where('id', propB.body.data.id).update({ status: 'published' });
+    // Filter by both amenities should return only propA
+    const both = await request(server()).get('/api/properties').query({ county: 'Nakuru', amenities: [a1Id, a2Id], availableOnly: false });
+    expect(both.body.pagination.total).toBe(1);
+    expect(both.body.data[0].title).toBe('Both Amenities');
+
+    // Filter by only Parking should return both
+    const parking = await request(server()).get('/api/properties').query({ county: 'Nakuru', amenities: [a1Id], availableOnly: false });
+    expect(parking.body.pagination.total).toBe(2);
+  });
+
+  it('treats availableOnly=false string correctly (does not exclude no-unit properties)', async () => {
+    // Ensures the boolean coercion bug where string "false" became true is fixed.
+    const locId = await seedLocation('Eldoret', 'Eldoret', 'BoolTest');
+    await request(server()).post('/api/auth/register').send({ name: 'Bool Lister', phone: '+254701600001', password: 'password123', accountType: 'lister', advertiserCategory: 'landlord' });
+    const login = await request(server()).post('/api/auth/login').send({ phone: '+254701600001', password: 'password123' });
+    const token = login.body.data.accessToken;
+    // Publish a property with a unit
+    const prop = await request(server()).post('/api/properties').send({ title: 'Bool Prop', description: 'A property to test boolean coercion in filters.', locationId: locId, propertyType: 'apartment_block' }).set('Authorization', `Bearer ${token}`);
+    await request(server()).post(`/api/properties/${prop.body.data.id}/units`).send({ unitType: 'one_bedroom', rent: 20000, deposit: 40000, bedrooms: 1, bathrooms: 1, furnished: false, waterAvailability: 'constant', electricity: 'grid', security: 'none' }).set('Authorization', `Bearer ${token}`);
+    await db('properties').where('id', prop.body.data.id).update({ status: 'published' });
+
+    // availableOnly=false should still include it
+    const all = await request(server()).get('/api/properties').query({ county: 'Eldoret', availableOnly: 'false' });
+    expect(all.body.pagination.total).toBe(1);
+    // availableOnly=true (default) should also include it since it has an available unit
+    const avail = await request(server()).get('/api/properties').query({ county: 'Eldoret', availableOnly: 'true' });
+    expect(avail.body.pagination.total).toBe(1);
+  });
 });

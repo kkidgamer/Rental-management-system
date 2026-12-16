@@ -16,6 +16,7 @@ export async function listSaved(req, res) {
         db.raw('bool_or(u.availability = \'available\') as has_available_unit'))
       .where('sp.user_id', req.user.id)
       .where('p.status', 'published')
+      .groupBy('p.id', 'p.title', 'p.description', 'p.status', 'p.property_type', 'l.county', 'l.town', 'l.estate', 'sp.created_at')
       .orderBy('sp.created_at', 'desc')
       .limit(limit).offset(offset);
     res.json({ success: true, data: rows });
